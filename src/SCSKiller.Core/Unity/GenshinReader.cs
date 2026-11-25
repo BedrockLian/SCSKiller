@@ -161,9 +161,16 @@ internal sealed class GenshinReader
         var results = new FileResult[paths.Length];
         int done = 0, runningContainers = 0, runningShaders = 0;
 
+        static ParallelOptions LoopOptions(CancellationToken ct)
+        {
+            var opts = ReaderLoops.Options(ct);
+            opts.MaxDegreeOfParallelism = Math.Max(1, Math.Min(opts.MaxDegreeOfParallelism, 6));
+            return opts;
+        }
+
         try
         {
-            Parallel.For(0, paths.Length, ReaderLoops.Options(ct), i =>
+            Parallel.For(0, paths.Length, LoopOptions(ct), i =>
             {
                 ct.ThrowIfCancellationRequested();
                 string path = paths[i];

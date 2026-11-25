@@ -29,7 +29,7 @@ namespace SCSKiller.Core.Unity
             if (buffer.Length >= 16)
             {
                 // This is a modified AES implementation. Calling the Encrypt() method is intentional.
-                BlbAes.Encrypt(buffer.Slice(0, 16).ToArray(), header).CopyTo(buffer);
+                BlbAes.Encrypt(buffer.Slice(0, 16), header);
 
                 if (buffer.Length > 16)
                 {
@@ -46,7 +46,7 @@ namespace SCSKiller.Core.Unity
         // Same as in MhyFile.cs, but with other keys
         public static void Descramble(Span<byte> buf)
         {
-            byte[] vector = new byte[buf.Length];
+            Span<byte> vector = buf.Length <= 128 ? stackalloc byte[buf.Length] : new byte[buf.Length];
             for (int i = 0; i < 3; i++)
             {
                 for (int j = 0; j < buf.Length; j++)
@@ -55,15 +55,15 @@ namespace SCSKiller.Core.Unity
                     int idx = j % 8;
                     vector[j] = (byte)(BlbKey[idx] ^ BlbSBox[(j % 4 * 0x100) | GF256Mul(BlbMul[idx], buf[k % buf.Length])]);
                 }
-                vector.AsSpan(0, buf.Length).CopyTo(buf);
+                vector.CopyTo(buf);
             }
         }
 
         public static void RC4(Span<byte> buf)
         {
-            byte[] S = new byte[256];
-            BlbRC4Key.CopyTo(S, 0);
-            byte[] T = new byte[256];
+            Span<byte> S = stackalloc byte[256];
+            BlbRC4Key.CopyTo(S);
+            Span<byte> T = stackalloc byte[256];
             int i = 0;
             for (i = 0; i < 256; i += 2)
             {
@@ -126,10 +126,8 @@ namespace SCSKiller.Core.Unity
         private static readonly byte[] BlbAesShift = BlbTables.Blb3AESShift;
 
         // Note: completely bespoke implementation
-        public static byte[] Expand(byte[] key)
+        public static void Expand(ReadOnlySpan<byte> key, Span<byte> keys)
         {
-            byte[] keys = new byte[176];
-
             for (int i = 0; i < 16; i++)
             {
                 keys[i] = key[BlbAesShift[i]];
@@ -174,18 +172,15 @@ namespace SCSKiller.Core.Unity
 
                 offset += 0x10;
             }
-
-            return keys;
         }
 
-        public static byte[] Encrypt(byte[] m, byte[] k)
+        public static void Encrypt(Span<byte> c, ReadOnlySpan<byte> k)
         {
             // Key expansion
-            byte[] keys = Expand(k);
+            Span<byte> keys = stackalloc byte[176];
+            Expand(k, keys);
 
             // First Round
-            byte[] c = new byte[16];
-            Array.Copy(m, c, 16);
             XorRoundKey(c, keys, 0);
 
             // Middle rounds
@@ -201,18 +196,16 @@ namespace SCSKiller.Core.Unity
             SubBytes(c);
             ShiftRows(c);
             XorRoundKey(c, keys, 10);
-
-            return c;
         }
 
-        private static void SubBytes(byte[] a)
+        private static void SubBytes(Span<byte> a)
         {
             for (int i = 0; i < a.Length; i++)
                 // Note: we xor the data with the substitution. This is different from the ref impl
                 a[i] ^= BlbAesSBox[a[i]];
         }
 
-        private static void XorRoundKey(byte[] state, byte[] keys, int round)
+        private static void XorRoundKey(Span<byte> state, ReadOnlySpan<byte> keys, int round)
         {
             for (int i = 0; i < 4; i++)
             {
@@ -223,15 +216,15 @@ namespace SCSKiller.Core.Unity
             }
         }
 
-        private static void ShiftRows(byte[] state)
+        private static void ShiftRows(Span<byte> state)
         {
-            byte[] temp = new byte[16];
-            Array.Copy(state, temp, 16);
+            Span<byte> temp = stackalloc byte[16];
+            state.CopyTo(temp);
             for (int i = 0; i < 16; i++)
                 state[i] = temp[shift_rows_table[i]];
         }
 
-        private static void MixCol(byte[] state, int off)
+        private static void MixCol(Span<byte> state, int off)
         {
             byte a0 = state[off + 0];
             byte a1 = state[off + 1];
@@ -243,7 +236,7 @@ namespace SCSKiller.Core.Unity
             state[off + 3] = (byte)(lookup_g2[a3] ^ lookup_g3[a0] ^ a1 ^ a2);
         }
 
-        private static void MixCols(byte[] state)
+        private static void MixCols(Span<byte> state)
         {
             MixCol(state, 0);
             MixCol(state, 4);
