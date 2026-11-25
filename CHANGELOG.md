@@ -5,6 +5,10 @@ All notable changes to the SCSKiller app and command line. Versions follow [Sema
 ## [Unreleased]
 
 - Merged upstream v1.4.9 while retaining the HoYo readers and standalone package data isolation.
+- Parallelized HoYo indexing and shader materialization via `ReaderLoops` with deterministic merge order, lock-free Oodle
+  fast path and thread-local AES reuse; indexed embedded Unity player binary DXBC shaders (`YuanShen.exe` /
+  `UnityPlayer.dll`), bumped HoYo reader cache version to 6, and added `output_log.txt` fallback in `UnityReader` so
+  Unity 2017/2018 games (such as Genshin Impact) report their actual last-run graphics API instead of guessing.
 - Hardened HoYo detection, indexing and BLB3 caching: shared-read probing with locked-file skip during detection,
   32 MiB BLB3 block-cache bound, case-insensitive path matching and per-file skip on unreadable or non-BLB3 packs
   (while keeping missing-Oodle errors fatal).

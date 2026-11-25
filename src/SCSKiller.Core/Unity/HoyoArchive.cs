@@ -250,7 +250,7 @@ internal sealed class HoyoArchive(string path, bool zenless) : IHoyoArchive
 
         if (comp is 6 or 7 or 9)
         {
-            Codecs.Load(zlib: false);
+            if (OodleHelper.Instance == null) Codecs.Load(zlib: false);
             if (OodleHelper.Instance is not { } oodle)
                 throw new InvalidDataException(Codecs.NativeOodle ? Codecs.NoOodleDll : Codecs.NoNativeOodle);
             var result = new byte[size];

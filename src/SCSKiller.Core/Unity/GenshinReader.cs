@@ -99,7 +99,17 @@ internal sealed class GenshinReader
             })
             .Where(p => !Resource(p)).Order(GameFiles.PathOrder);
     }
-    public static string Stamp(string data)
+    public static string? PlayerBinary(Game game, string? fork)
+    {
+        string? path = fork == Fork ? game.ExePath
+            : fork is StarRail or Zenless && Path.GetDirectoryName(game.ExePath) is { Length: > 0 } dir ? GameFiles.Find(dir, "UnityPlayer.dll")
+            : null;
+        if (path == null) return null;
+        try { var f = new FileInfo(path); return f.Exists && f.Length >= 32 ? path : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    public static string Stamp(string data, string? playerBinary = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
         foreach (var path in Paths(data))
@@ -115,7 +125,30 @@ internal sealed class GenshinReader
             }
         }
 
+        if (playerBinary != null)
+        {
+            try
+            {
+                var f = new FileInfo(playerBinary);
+                if (f.Exists && f.Length >= 32)
+                    hash.AppendData(Encoding.UTF8.GetBytes($"player|{Path.GetFileName(playerBinary)}|{f.Length}|{f.LastWriteTimeUtc.Ticks}\n"));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
         return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    sealed class FileResult
+    {
+        public string Stamp = "";
+        public readonly Dictionary<string, ShaderInfo> Shaders = new();
+        public readonly Dictionary<string, Location> Locations = new();
+        public readonly List<ShaderMap> Maps = new();
+        public readonly List<string> Logs = new();
+        public int Containers, Objects, Bad, Skipped;
     }
 
     static IHoyoArchive Archive(string path, EngineInfo engine) => engine.Fork == Fork ? new GenshinArchive(path) : new HoyoArchive(path, engine.Fork == Zenless);
@@ -124,104 +157,184 @@ internal sealed class GenshinReader
         ct.ThrowIfCancellationRequested();
         string data = UnityReader.Find(game)?.Data ?? throw new DirectoryNotFoundException("HoYo Unity data not found");
         var watch = Stopwatch.StartNew();
+        var paths = Paths(data).ToArray();
+        var results = new FileResult[paths.Length];
+        int done = 0, runningContainers = 0, runningShaders = 0;
+
+        try
+        {
+            Parallel.For(0, paths.Length, ReaderLoops.Options(ct), i =>
+            {
+                ct.ThrowIfCancellationRequested();
+                string path = paths[i];
+                var res = new FileResult { Stamp = ContentStamps.Of(GameFiles.Rel(data, path), path) };
+                if (BlockPack(path))
+                {
+                    try
+                    {
+                        using var archive = Archive(path, engine);
+                        ScanArchive(path, archive, res);
+                    }
+                    catch (NotSupportedException e)
+                    {
+                        res.Skipped++;
+                        res.Logs.Add($"{engine.Fork}: resource skipped: {e.Message}");
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
+                        && e.Message != App.Codecs.NoOodleDll && e.Message != App.Codecs.NoNativeOodle)
+                    {
+                        res.Skipped++;
+                        res.Logs.Add($"{engine.Fork}: resource unreadable: {Path.GetFileName(path)}: {e.Message}");
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        long length = RandomAccess.GetLength(file);
+                        ReadAt read = (off, n) => ReadFile(file, length, off, n);
+                        if (ReadSerialized(read, length) != null)
+                            Scan(read, length, path, null, null, res);
+                        else if (engine.Fork == Fork && read(0, 4).AsSpan().SequenceEqual("Blb\x03"u8))
+                        {
+                            using var archive = new GenshinArchive(path);
+                            ScanArchive(path, archive, res);
+                        }
+                        else if (engine.Fork == StarRail && Bundle.IsBundle(read(0, 8)))
+                        {
+                            using var archive = new HoyoArchive(path, false);
+                            ScanArchive(path, archive, res);
+                        }
+                        else
+                        {
+                            using var bundle = Bundle.Open(path);
+                            if (bundle != null)
+                                foreach (var node in bundle.Nodes.Where(n => !Resource(n.Path)))
+                                    Scan(bundle.Reader(node), node.Size, path, null, node.Path, res);
+                        }
+                    }
+                    catch (NotSupportedException e)
+                    {
+                        res.Skipped++;
+                        res.Logs.Add($"{engine.Fork}: resource skipped: {e.Message}");
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
+                        && e.Message != App.Codecs.NoOodleDll && e.Message != App.Codecs.NoNativeOodle)
+                    {
+                        res.Skipped++;
+                        res.Logs.Add($"{engine.Fork}: resource unreadable: {Path.GetFileName(path)}: {e.Message}");
+                    }
+                }
+
+                results[i] = res;
+                int finished = Interlocked.Increment(ref done);
+                int cNow = Interlocked.Add(ref runningContainers, res.Containers);
+                int sNow = Interlocked.Add(ref runningShaders, res.Shaders.Count);
+                progress?.Report((finished, paths.Length));
+                if (finished % 100 == 0)
+                    log?.Report($"{engine.Fork}: {finished}/{paths.Length} files, {cNow} containers, ~{sNow} shaders");
+            });
+        }
+        catch (AggregateException ae)
+        {
+            foreach (var inner in ae.Flatten().InnerExceptions)
+                if (inner is OperationCanceledException)
+                    throw inner;
+            foreach (var inner in ae.Flatten().InnerExceptions)
+                if (inner is InvalidDataException && (inner.Message == App.Codecs.NoOodleDll || inner.Message == App.Codecs.NoNativeOodle))
+                    throw inner;
+            throw;
+        }
+
+        ct.ThrowIfCancellationRequested();
         var locations = new Dictionary<string, Location>();
         var shaders = new Dictionary<string, ShaderInfo>();
         var shared = new ShaderContainer.SharedLists();
         var maps = new List<ShaderMap>();
         var mapHashes = new HashSet<string>();
-        var paths = Paths(data).ToArray();
-        int done = 0, containers = 0, objects = 0, bad = 0, skipped = 0;
+        int containers = 0, objects = 0, bad = 0, skipped = 0;
         using var content = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-        foreach (var path in paths)
+        for (int i = 0; i < results.Length; i++)
+        {
+            var res = results[i];
+            content.AppendData(Encoding.UTF8.GetBytes(res.Stamp));
+            containers += res.Containers;
+            objects += res.Objects;
+            bad += res.Bad;
+            skipped += res.Skipped;
+            foreach (var line in res.Logs)
+                log?.Report(line);
+            foreach (var kv in res.Shaders)
+            {
+                if (shaders.TryAdd(kv.Key, shared.Share(kv.Value)))
+                    locations.Add(kv.Key, res.Locations[kv.Key]);
+            }
+            foreach (var map in res.Maps)
+                if (mapHashes.Add(map.Hash))
+                    maps.Add(map);
+        }
+
+        int playerShaders = 0;
+        if (PlayerBinary(game, engine.Fork) is { } playerPath)
         {
             ct.ThrowIfCancellationRequested();
-            content.AppendData(Encoding.UTF8.GetBytes(ContentStamps.Of(GameFiles.Rel(data, path), path)));
-            if (BlockPack(path))
+            try
             {
-                try
+                string label = $"player|{Path.GetFileName(playerPath)}";
+                content.AppendData(Encoding.UTF8.GetBytes(ContentStamps.Of(label, playerPath)));
+                using var file = File.OpenHandle(playerPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                long length = RandomAccess.GetLength(file);
+                ReadAt read = (off, n) => ReadFile(file, length, off, n);
+                var hashes = new HashSet<string>();
+                foreach (var (offset, code) in Containers(read, 0, length, ct))
                 {
-                    using var archive = Archive(path, engine);
-                    ScanArchive(path, archive);
-                }
-                catch (NotSupportedException e)
-                {
-                    skipped++;
-                    log?.Report($"{engine.Fork}: resource skipped: {e.Message}");
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
-                    && e.Message != App.Codecs.NoOodleDll && e.Message != App.Codecs.NoNativeOodle)
-                {
-                    skipped++;
-                    log?.Report($"{engine.Fork}: resource unreadable: {Path.GetFileName(path)}: {e.Message}");
-                }
-            }
-            else
-            {
-                try
-                {
-                    using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    long length = RandomAccess.GetLength(file);
-                    ReadAt read = (off, n) => ReadFile(file, length, off, n);
-                    if (ReadSerialized(read, length) != null)
-                        Scan(read, length, path, null, null);
-                    else if (engine.Fork == Fork && read(0, 4).AsSpan().SequenceEqual("Blb\x03"u8))
+                    var sha = Convert.ToHexStringLower(SHA1.HashData(code));
+                    if (!shaders.ContainsKey(sha))
                     {
-                        using var archive = new GenshinArchive(path);
-                        ScanArchive(path, archive);
+                        ShaderInfo? info;
+                        try { info = ShaderContainer.Parse(code, sha, new(0, 0, 0, 0)); }
+                        catch (Exception e) when (e is ArgumentException or IndexOutOfRangeException) { bad++; continue; }
+                        if (info == null) { bad++; continue; }
+                        shaders.Add(sha, shared.Share(info with { Counts = CarvedReader.Counts(info.Bindings) }));
+                        locations.Add(sha, new(playerPath, null, null, offset, code.Length));
+                        playerShaders++;
                     }
-                    else if (engine.Fork == StarRail && Bundle.IsBundle(read(0, 8)))
-                    {
-                        using var archive = new HoyoArchive(path, false);
-                        ScanArchive(path, archive);
-                    }
-                    else
-                    {
-                        using var bundle = Bundle.Open(path);
-                        if (bundle != null)
-                            foreach (var node in bundle.Nodes.Where(n => !Resource(n.Path)))
-                                Scan(bundle.Reader(node), node.Size, path, null, node.Path);
-                    }
+                    hashes.Add(sha);
                 }
-                catch (NotSupportedException e)
-                {
-                    skipped++;
-                    log?.Report($"{engine.Fork}: resource skipped: {e.Message}");
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
-                    && e.Message != App.Codecs.NoOodleDll && e.Message != App.Codecs.NoNativeOodle)
-                {
-                    skipped++;
-                    log?.Report($"{engine.Fork}: resource unreadable: {Path.GetFileName(path)}: {e.Message}");
-                }
-            }
 
-            done++;
-            progress?.Report((done, paths.Length));
-            if (done % 100 == 0)
-                log?.Report($"{engine.Fork}: {done}/{paths.Length} files, {containers} containers, {shaders.Count} shaders");
+                foreach (var map in UnityReader.ObjectMaps(label, hashes, shaders))
+                    if (mapHashes.Add(map.Hash))
+                        maps.Add(map);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                log?.Report($"{engine.Fork}: player binary unreadable: {Path.GetFileName(playerPath)}: {e.Message}");
+            }
         }
 
         ct.ThrowIfCancellationRequested();
         located[game.Id] = locations;
-        log?.Report($"{engine.Fork}: {done} files, {containers} containers, {objects} shader objects -> {shaders.Count} shaders, {maps.Count} maps, {skipped} skipped resources, {bad} unparseable containers ({watch.Elapsed.TotalSeconds:F1}s)");
+        string playerNote = playerShaders > 0 ? $" (+{playerShaders} player-embedded)" : "";
+        log?.Report($"{engine.Fork}: {done} files, {containers} containers, {objects} shader objects -> {shaders.Count} shaders{playerNote}, {maps.Count} maps, {skipped} skipped resources, {bad} unparseable containers ({watch.Elapsed.TotalSeconds:F1}s)");
         return new(Convert.ToHexStringLower(content.GetHashAndReset()), maps.Select(m => m.Platform).Distinct().Order(StringComparer.Ordinal).ToList(), shaders, maps);
-        void ScanArchive(string path, IHoyoArchive archive)
+        void ScanArchive(string path, IHoyoArchive archive, FileResult res)
         {
             long previous = -1;
             foreach (var node in archive.Nodes(ct))
             {
                 if (node.Container != previous)
                 {
-                    containers++;
+                    res.Containers++;
                     previous = node.Container;
                 }
 
                 if (!Resource(node.Name))
-                    Scan(node.Read, node.Size, path, node.Container, node.Name);
+                    Scan(node.Read, node.Size, path, node.Container, node.Name, res);
             }
         }
 
-        void Scan(ReadAt read, long length, string path, long? container, string? node)
+        void Scan(ReadAt read, long length, string path, long? container, string? node, FileResult res)
         {
             ct.ThrowIfCancellationRequested();
             var sf = ReadSerialized(read, length);
@@ -231,7 +344,7 @@ internal sealed class GenshinReader
             {
                 if (obj.Start < 0 || obj.Size < 0 || obj.Start > length || obj.Size > length - obj.Start)
                     throw new InvalidDataException("Shader object outside serialized node");
-                objects++;
+                res.Objects++;
                 var hashes = new HashSet<string>();
                 foreach (var(offset, code)in Containers(read, obj.Start, obj.Size, ct))
                     Add(code, new(path, container, node, obj.Start + offset, code.Length));
@@ -244,16 +357,15 @@ internal sealed class GenshinReader
                         Add(code, new(path, container, node, obj.Start, (int)obj.Size, true));
                 }
 
-                foreach (var map in UnityReader.ObjectMaps(GameFiles.Rel(data, path) + $"|{container?.ToString() ?? "loose"}|{node}|{obj.PathId}", hashes, shaders))
-                    if (mapHashes.Add(map.Hash))
-                        maps.Add(map);
+                foreach (var map in UnityReader.ObjectMaps(GameFiles.Rel(data, path) + $"|{container?.ToString() ?? "loose"}|{node}|{obj.PathId}", hashes, res.Shaders))
+                    res.Maps.Add(map);
                 void Add(byte[] code, Location location)
                 {
                     ct.ThrowIfCancellationRequested();
                     if (!Dxbc.Valid(code) || !Dxbc.Checksum(code).AsSpan().SequenceEqual(code.AsSpan(4, 16)))
                         return;
                     var sha = Convert.ToHexStringLower(SHA1.HashData(code));
-                    if (!shaders.ContainsKey(sha))
+                    if (!res.Shaders.ContainsKey(sha))
                     {
                         ShaderInfo? info;
                         try
@@ -262,18 +374,18 @@ internal sealed class GenshinReader
                         }
                         catch (Exception e)when (e is ArgumentException or IndexOutOfRangeException)
                         {
-                            bad++;
+                            res.Bad++;
                             return;
                         }
 
                         if (info == null)
                         {
-                            bad++;
+                            res.Bad++;
                             return;
                         }
 
-                        shaders.Add(sha, shared.Share(info with { Counts = CarvedReader.Counts(info.Bindings) }));
-                        locations.Add(sha, location);
+                        res.Shaders.Add(sha, info with { Counts = CarvedReader.Counts(info.Bindings) });
+                        res.Locations.Add(sha, location);
                     }
 
                     hashes.Add(sha);
@@ -305,7 +417,10 @@ internal sealed class GenshinReader
             locations = located[game.Id];
         }
 
-        foreach (var group in hashes.Where(locations.ContainsKey).GroupBy(sha => locations[sha].Path))
+        var groups = hashes.Where(locations.ContainsKey).GroupBy(sha => locations[sha].Path).ToArray();
+        var sent = new HashSet<string>();
+        var sinkGate = new Lock();
+        Parallel.ForEach(groups, ReaderLoops.Options(ct), group =>
         {
             ct.ThrowIfCancellationRequested();
             IHoyoArchive? archive = null;
@@ -322,7 +437,7 @@ internal sealed class GenshinReader
             }
             catch (Exception e)when (e is IOException or UnauthorizedAccessException or InvalidDataException)
             {
-                continue;
+                return;
             }
 
             using (archive)
@@ -370,11 +485,13 @@ internal sealed class GenshinReader
                         {
                             var sha = Convert.ToHexStringLower(SHA1.HashData(code));
                             if (wanted.Remove(sha))
-                                sink(sha, code);
+                                lock (sinkGate)
+                                    if (sent.Add(sha))
+                                        sink(sha, code);
                         }
                     }
                 }
-        }
+        });
     }
 
     static bool Resource(string name) => name.EndsWith(".resS", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".resource", StringComparison.OrdinalIgnoreCase);

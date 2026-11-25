@@ -110,7 +110,7 @@ internal sealed class GenshinBlb(string path) : IDisposable
             if (header.Compression == 3) bytes = UnityFiles.Decompress(bytes, entry.Uncompressed, 3);
             else
             {
-                Codecs.Load(zlib: false);
+                if (OodleHelper.Instance == null) Codecs.Load(zlib: false);
                 if (OodleHelper.Instance is not { } native) throw new InvalidDataException(Codecs.NativeOodle ? Codecs.NoOodleDll : Codecs.NoNativeOodle);
                 var decoded = new byte[entry.Uncompressed];
                 if (native.Decompress(bytes, decoded) != decoded.Length) throw new InvalidDataException("BLB3 Oodle block doesn't decode to its declared size");

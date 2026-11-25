@@ -42,7 +42,7 @@ internal static class HoyoCrypto
             return;
         Chunk(bytes.Slice(20, 16));
         byte[] seed = bytes[..16].ToArray(), data = bytes.Slice(20, 16).ToArray();
-        using var aes = Aes.Create();
+        var aes = threadAes ??= Aes.Create();
         aes.Key = seed;
         aes.EncryptEcb(data, data, PaddingMode.None);
         data.CopyTo(bytes[20..]);
@@ -50,6 +50,9 @@ internal static class HoyoCrypto
             bytes[i] ^= data[i];
         Rc4(bytes.Slice(20 + rounded, size - 20 - rounded), bytes.Slice(20, 8), bytes.Slice(28, 8));
     }
+
+    [ThreadStatic]
+    static Aes? threadAes;
 
     static void Chunk(Span<byte> bytes)
     {

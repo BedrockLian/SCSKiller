@@ -49,10 +49,11 @@ public sealed class UnityReader : IEngineReader
         return null;
     }
 
-    public int ReaderVersion(EngineInfo engine) => GenshinReader.Handles(engine) ? 5 : 4;
+    public int ReaderVersion(EngineInfo engine) => GenshinReader.Handles(engine) ? 6 : 4;
 
     public string IndexStamp(Game game, EngineInfo? engine) =>
-        (engine == null || GenshinReader.Handles(engine)) && Find(game) is var (_, data) && GenshinReader.ForkOf(game, data) != null ? GenshinReader.Stamp(data) : "";
+        (engine == null || GenshinReader.Handles(engine)) && Find(game) is var (_, data) && GenshinReader.ForkOf(game, data) is { } fork
+            ? GenshinReader.Stamp(data, GenshinReader.PlayerBinary(game, fork)) : "";
 
     public EngineInfo? Detect(Game game)
     {
@@ -111,10 +112,19 @@ public sealed class UnityReader : IEngineReader
 
     static readonly Regex LogApi = new(@"^\s*Version:\s+(Direct3D 11|Direct3D 12|Vulkan)", RegexOptions.Multiline);
 
-    /// <summary><see cref="LocalLow"/>\&lt;company&gt;\&lt;product&gt;\Player.log (from *_Data\app.info); null when app.info doesn't name it.</summary>
+    /// <summary><see cref="LocalLow"/>\&lt;company&gt;\&lt;product&gt;\Player.log (from *_Data\app.info), falling back to Unity
+    /// 2017/2018's output_log.txt when Player.log is absent; null when app.info doesn't name it.</summary>
     string? PlayerLog(string data)
     {
-        try { return File.ReadAllLines(GameFiles.Find(data, "app.info")) is [var company, var product, ..] ? Path.Combine(LocalLow, company, product, "Player.log") : null; }
+        try
+        {
+            if (File.ReadAllLines(GameFiles.Find(data, "app.info")) is not [var company, var product, ..]) return null;
+            var dir = Path.Combine(LocalLow, company, product);
+            var player = Path.Combine(dir, "Player.log");
+            if (File.Exists(player)) return player;
+            var output = Path.Combine(dir, "output_log.txt");
+            return File.Exists(output) ? output : player;
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 

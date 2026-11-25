@@ -160,6 +160,69 @@ public sealed class GenshinReaderTests
         Assert.Equal(GenshinReader.Stamp(f.Data), GenshinReader.Stamp(f.Data + Path.DirectorySeparatorChar));
     }
 
+    [Fact]
+    public void Detects_last_run_api_from_output_log_when_Player_log_is_absent()
+    {
+        using var f = new Install();
+        string localLow = Path.Combine(f.Root, "LocalLow");
+        string logDir = Path.Combine(localLow, "miHoYo", "GenshinTest");
+        Directory.CreateDirectory(logDir);
+        File.WriteAllLines(Path.Combine(f.Data, "app.info"), ["miHoYo", "GenshinTest"]);
+        File.WriteAllText(Path.Combine(logDir, "output_log.txt"), "Direct3D:\n    Version:  Direct3D 11.0 [level 11.1]\n");
+
+        var reader = new UnityReader { LocalLow = localLow };
+        var engine = reader.Detect(f.Game);
+        Assert.NotNull(engine);
+        Assert.Equal("D3D11 (last run)", engine.GraphicsApi);
+        Assert.False(engine.ApiGuessed);
+
+        // Player.log takes precedence when both exist (e.g. Unity 2019+ where output_log.txt is CEF webview output).
+        File.WriteAllText(Path.Combine(logDir, "Player.log"), "Direct3D:\n    Version:  Direct3D 12.0 [level 12.1]\n");
+        var upgraded = reader.Detect(f.Game);
+        Assert.NotNull(upgraded);
+        Assert.Equal("D3D12 (last run)", upgraded.GraphicsApi);
+        Assert.False(upgraded.ApiGuessed);
+    }
+
+    [Fact]
+    public void Indexes_and_materializes_embedded_player_binary_shaders_and_updates_stamp()
+    {
+        using var f = new Install();
+        var reader = new UnityReader();
+        var stampBefore = reader.IndexStamp(f.Game, f.Engine);
+        var embedded = Dxbc.Container("SHDR"u8, [0x40, 0, 1, 0, 2, 0, 0, 0]);
+        var embeddedSha = Convert.ToHexStringLower(SHA1.HashData(embedded));
+        File.WriteAllBytes(f.Game.ExePath, new byte[64].Concat(embedded).Concat(new byte[32]).ToArray());
+
+        var stampAfter = reader.IndexStamp(f.Game, f.Engine);
+        Assert.NotEqual(stampBefore, stampAfter);
+
+        var index = reader.Index(f.Game, f.Engine, null, default);
+        Assert.True(index.Shaders.TryGetValue(embeddedSha, out var info));
+        Assert.Equal((Stage.Vertex, "vs_4_0"), (info.Stage, info.ShaderModel));
+        var got = new Dictionary<string, byte[]>();
+        reader.ReadShaders(f.Game, f.Engine, new HashSet<string> { embeddedSha }, (sha, bytes) => got.Add(sha, bytes), default);
+        Assert.Equal(embedded, Assert.Single(got).Value);
+    }
+
+    [Fact]
+    public void Parallel_index_is_deterministic_across_multiple_files()
+    {
+        using var f = new Install();
+        var extra1 = Dxbc.Container("SHDR"u8, [0x50, 0, 1, 0, 2, 0, 0, 0]);
+        var extra2 = Dxbc.Container("SHDR"u8, [0x50, 0, 2, 0, 2, 0, 0, 0]);
+        File.WriteAllBytes(Path.Combine(f.Data, "sharedassets0.assets"), Serialized((48, extra1)));
+        File.WriteAllBytes(Path.Combine(f.Data, "sharedassets1.assets"), Serialized((48, extra2)));
+
+        var reader = new UnityReader();
+        var a = reader.Index(f.Game, f.Engine, null, default);
+        var b = reader.Index(f.Game, f.Engine, null, default);
+        Assert.Equal(4, a.Shaders.Count);
+        Assert.Equal(a.ContentHash, b.ContentHash);
+        Assert.Equal(a.Shaders.Keys.Order(), b.Shaders.Keys.Order());
+        Assert.Equal(a.Maps.Select(m => m.Hash), b.Maps.Select(m => m.Hash));
+    }
+
     internal static byte[] Shader(bool dxil)
     {
         byte[] program = new byte[dxil ? 24 : 8];
