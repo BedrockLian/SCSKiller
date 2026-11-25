@@ -4,7 +4,7 @@ All notable changes to the SCSKiller app and command line. Versions follow [Sema
 
 ## [Unreleased]
 
-- Merged upstream v1.4.8 while retaining the HoYo readers and standalone package data isolation.
+- Merged upstream v1.4.9 while retaining the HoYo readers and standalone package data isolation.
 - Include eligible DirectX 11 shaders from an existing recording in the HoYo warmup plan alongside the install's shaders.
 - Fixed direct EXE startup from the standalone HoYo ZIP. The GUI and CLI default to the package's isolated data folder.
 - Read Zenless platform 25 SM6 bytecode and raw ray-tracing shader libraries. Include the verified extensionless PC SDK
@@ -22,6 +22,18 @@ All notable changes to the SCSKiller app and command line. Versions follow [Sema
 - Extended the experimental offline reader to Star Rail ENCR/mr0k and Zenless mhy1 resources, including dictionary-backed
   Star Rail shader code and its unaligned UnityFS headers. Zenless BBL resources remain unsupported and are reported.
 - Removed the obsolete sixteen-segment limit for standard Unity shader blobs. Reader cache version is now 4.
+
+## [1.4.9] - 2026-11-21
+
+**Fixed**
+
+- Windows, Linux: Steam games are no longer treated as anti-cheat games when the Steam client beta is installed.
+- Windows, Linux: Red Dead Redemption 2 and other games keep their correct game file when the online game list is older
+  than the app's own.
+- Windows: With NVIDIA, the Cache page shows each game's own DirectX shader cache files and Clear cache deletes them,
+  except files other apps with the same exe name use. (Thanks to ecelebi29 for the PR.)
+- Windows, Linux: The message about a damaged Steam manifest no longer tells you to move the file.
+
 ## [1.4.8] - 2026-11-15
 
 **New on Windows**

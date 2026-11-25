@@ -1,8 +1,8 @@
 # 原神、崩铁、绝区零：构建与运行
 
 这是基于 [BlueHeisenberg/SCSKiller](https://github.com/BlueHeisenberg/SCSKiller) 的实验性源码分支，
-整合原神 BLB3、崩铁 ENCR、绝区零 mhy1 离线着色器读取器。同步基线为上游 v1.4.8，
-提交 `c5badf849a17756401b42f78c3950c43455a1968`（2026-11-15）。
+整合原神 BLB3、崩铁 ENCR、绝区零 mhy1 离线着色器读取器。同步基线为上游 v1.4.9，
+提交 `05205ef1f6c3914b1f1245d133ebc710e2d30b52`（2026-11-21）。
 本分支的构建包和源码入口见 [README](../README.md)；上游发行版不包含这些新增适配。
 当前三款游戏保持实验性状态，分发流程见 [发布验证要求](releasing.md)。
 
