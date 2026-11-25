@@ -43,8 +43,26 @@ internal sealed class HoyoArchive(string path, bool zenless) : IHoyoArchive
     readonly Dictionary<(long, int), byte[]> cache = new();
     readonly Queue<(long, int)> order = new();
     long cachedBytes;
+    internal static bool IsBinaryBundle(ReadOnlySpan<byte> prefix) => prefix.Length >= 4 && prefix.StartsWith("BBL\0"u8);
+
+    internal static bool IsBinaryBundleFile(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Span<byte> head = stackalloc byte[4];
+            return fs.ReadAtLeast(head, 4, false) == 4 && IsBinaryBundle(head);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     public IEnumerable<HoyoNode> Nodes(CancellationToken ct)
     {
+        if (zenless && file.Length >= 4 && IsBinaryBundle(At(0, 4)))
+            yield break;
         for (long offset = 0; offset < file.Length;)
         {
             ct.ThrowIfCancellationRequested();

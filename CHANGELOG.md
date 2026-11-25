@@ -5,6 +5,9 @@ All notable changes to the SCSKiller app and command line. Versions follow [Sema
 ## [Unreleased]
 
 - Merged upstream v1.4.9 while retaining the HoYo readers and standalone package data isolation.
+- Explicitly recognized and skipped Zenless `BBL\0` (`BinaryBundle`) files as non-shader hotfix containers (verified statically
+  on ZZZ 3.3.0 `Persistent/Blocks/Silence/1781766655.blk` to contain only an `IFix` C# hotfix payload with 0 DXBC/DXIL shaders)
+  and removed the misleading "BBL resources are not yet readable" note from Zenless detection.
 - Parallelized HoYo indexing and shader materialization via `ReaderLoops` with deterministic merge order, lock-free Oodle
   fast path and thread-local AES reuse; indexed embedded Unity player binary DXBC shaders (`YuanShen.exe` /
   `UnityPlayer.dll`), bumped HoYo reader cache version to 6, and added `output_log.txt` fallback in `UnityReader` so

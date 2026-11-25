@@ -87,7 +87,7 @@ public sealed class UnityReader : IEngineReader
         var api = Api(apis, lastRun, launch);
         return new EngineInfo(Family, version, fork, api, false,
             CarvedReader.OldDxReason(api) ?? (probed > 0 && readable == 0 ? $"Unity {version}: none of {probed} built-in shaders has DirectX (d3d11) code this reader can read" : null),
-            ApiGuessed: ApiGuessed(apis, LaunchApi(launch) ?? lastRun), Note: fork != null ? GenshinReader.Note + (fork == GenshinReader.Zenless ? " BBL resources are not yet readable." : "") : null,
+            ApiGuessed: ApiGuessed(apis, LaunchApi(launch) ?? lastRun), Note: fork != null ? GenshinReader.Note : null,
             OffersVulkan: apis?.Contains(VulkanApi) == true || api.StartsWith("Vulkan", StringComparison.Ordinal));
     }
 

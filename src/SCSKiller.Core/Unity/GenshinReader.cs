@@ -63,7 +63,7 @@ internal sealed class GenshinReader
         if (!Directory.Exists(folder))
             return null;
         Span<byte> head = stackalloc byte[4];
-        // BBL patch manifests or temporarily locked files can precede readable archives in the same directory.
+        // Non-shader BBL BinaryBundle hotfix files or temporarily locked files can precede readable archives in the same directory.
         foreach (var path in GameFiles.EnumerateFiles(folder, kind == StarRail ? "*.block" : "*.blk", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true }))
         {
             try
@@ -179,8 +179,13 @@ internal sealed class GenshinReader
                 {
                     try
                     {
-                        using var archive = Archive(path, engine);
-                        ScanArchive(path, archive, res);
+                        if (engine.Fork == Zenless && HoyoArchive.IsBinaryBundleFile(path))
+                            res.Logs.Add($"{engine.Fork}: non-shader BinaryBundle (BBL) skipped: {Path.GetFileName(path)}");
+                        else
+                        {
+                            using var archive = Archive(path, engine);
+                            ScanArchive(path, archive, res);
+                        }
                     }
                     catch (NotSupportedException e)
                     {

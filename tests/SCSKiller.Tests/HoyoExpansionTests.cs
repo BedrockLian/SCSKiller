@@ -203,15 +203,54 @@ public sealed class HoyoExpansionTests
     }
 
     [Fact]
-    public void Zenless_BBL_resources_are_explicitly_unsupported()
+    public void Zenless_BBL_binary_bundles_are_recognized_and_skipped_as_non_shader_containers()
     {
         using var fixture = new GenshinReaderTests.Install();
-        string path = Path.Combine(fixture.Root, "silence.blk");
-        File.WriteAllBytes(path, "BBL\0\x01\0\0\0"u8.ToArray());
+        string data = Path.Combine(fixture.Root, "ZenlessZoneZero_Data");
+        string blocks = Path.Combine(data, "StreamingAssets", "Blocks");
+        string silence = Path.Combine(data, "Persistent", "Blocks", "Silence");
+        Directory.CreateDirectory(blocks);
+        Directory.CreateDirectory(silence);
+        var game = fixture.Game with { ExePath = Path.Combine(fixture.Root, "ZenlessZoneZero.exe") };
+        File.WriteAllBytes(game.ExePath, []);
+        File.WriteAllBytes(Path.Combine(fixture.Root, "UnityPlayer.dll"), []);
+        File.Copy(Path.Combine(fixture.Data, "globalgamemanagers"), Path.Combine(data, "globalgamemanagers"));
+        string dummyMhy1 = Path.Combine(blocks, "0001.blk");
+        File.WriteAllBytes(dummyMhy1, "mhy1\0\0\0\0"u8.ToArray());
+        string bblPath = Path.Combine(silence, "1781766655.blk");
+        File.WriteAllBytes(bblPath, "BBL\0\x01\0\0\0"u8.ToArray());
+        var code = GenshinReaderTests.Shader(false);
+        File.WriteAllBytes(Path.Combine(data, "globalgamemanagers.assets"), GenshinReaderTests.Serialized((72, code)));
+
+        Assert.True(HoyoArchive.IsBinaryBundleFile(bblPath));
+        using (var archive = new HoyoArchive(bblPath, true))
+            Assert.Empty(archive.Nodes(default));
+
+        var reader = new UnityReader();
+        var engine = reader.Detect(game);
+        Assert.NotNull(engine);
+        Assert.Equal("Zenless-mhy1", engine.Fork);
+        Assert.DoesNotContain("BBL", engine.Note ?? "", StringComparison.OrdinalIgnoreCase);
+
+        File.Delete(dummyMhy1);
+        var lines = new List<string>();
+        var index = reader.Index(game, engine, new GenshinReaderTests.InlineProgress<string>(lines.Add), default);
+        Assert.Single(index.Shaders);
+        Assert.Contains(lines, l => l.Contains("non-shader BinaryBundle (BBL) skipped", StringComparison.Ordinal) && l.Contains("1781766655.blk", StringComparison.Ordinal));
+        Assert.Contains("0 skipped resources", lines.Last(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Zenless_unknown_block_signatures_remain_explicitly_unsupported()
+    {
+        using var fixture = new GenshinReaderTests.Install();
+        string path = Path.Combine(fixture.Root, "unknown.blk");
+        File.WriteAllBytes(path, "XXXX\x01\0\0\0"u8.ToArray());
+        Assert.False(HoyoArchive.IsBinaryBundleFile(path));
         using var archive = new HoyoArchive(path, true);
         var error = Assert.Throws<NotSupportedException>(() => archive.Nodes(default).ToArray());
-        Assert.Contains("silence.blk", error.Message);
-        Assert.Contains("42424C00", error.Message);
+        Assert.Contains("unknown.blk", error.Message);
+        Assert.Contains("58585858", error.Message);
     }
 
     [Fact]
