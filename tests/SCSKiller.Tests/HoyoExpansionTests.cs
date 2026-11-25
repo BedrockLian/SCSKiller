@@ -5,6 +5,7 @@ using K4os.Compression.LZ4;
 using SCSKiller.Core;
 using SCSKiller.Core.Carved;
 using SCSKiller.Core.Unity;
+using SCSKiller.Core.Vendors;
 using Xunit;
 
 namespace SCSKiller.Tests;
@@ -30,6 +31,43 @@ public sealed class HoyoExpansionTests
         File.WriteAllBytes(paths[1], Encoding.ASCII.GetBytes(signature + "\0\0\0\0"));
 
         Assert.Equal(fork, new UnityReader().Detect(game)!.Fork);
+    }
+
+    [Theory]
+    [InlineData("StarRail", "Asb", ".block", "ENCR", "StarRail-ENCR")]
+    [InlineData("ZenlessZoneZero", "Blocks", ".blk", "mhy1", "Zenless-mhy1")]
+    public void Detection_skips_locked_first_resource(string exe, string folder, string extension, string signature, string fork)
+    {
+        using var fixture = new GenshinReaderTests.Install();
+        var game = fixture.Game with { ExePath = Path.Combine(fixture.Root, exe + ".exe") };
+        File.WriteAllBytes(game.ExePath, []);
+        File.WriteAllBytes(Path.Combine(fixture.Root, "UnityPlayer.dll"), []);
+        string data = Path.Combine(fixture.Root, exe + "_Data"), blocks = Path.Combine(data, "StreamingAssets", folder);
+        Directory.CreateDirectory(blocks);
+        File.WriteAllBytes(Path.Combine(data, "globalgamemanagers"), GenshinReaderTests.Serialized((141, new byte[] { 1, 0, 0, 0, 2, 0, 0, 0 })));
+        File.WriteAllBytes(Path.Combine(blocks, "a" + extension), []);
+        File.WriteAllBytes(Path.Combine(blocks, "b" + extension), []);
+        var paths = SCSKiller.Core.Games.GameFiles.EnumerateFiles(blocks, "*" + extension,
+            new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true }).ToArray();
+        File.WriteAllBytes(paths[0], Encoding.ASCII.GetBytes(signature + "\0\0\0\0"));
+        File.WriteAllBytes(paths[1], Encoding.ASCII.GetBytes(signature + "\0\0\0\0"));
+        using var locked = new FileStream(paths[0], FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        Assert.Equal(fork, new UnityReader().Detect(game)!.Fork);
+    }
+
+    [Theory]
+    [InlineData("YuanShen.exe")]
+    [InlineData("GenshinImpact.exe")]
+    [InlineData("StarRail.exe")]
+    [InlineData("ZenlessZoneZero.exe")]
+    public void Nvidia_name_keys_cover_hoyo_executables_as_non_generic(string exe)
+    {
+        Assert.False(NvidiaAppCache.GenericName(exe));
+        var keys = NvidiaAppCache.HintKeys(exe);
+        Assert.Equal(2, keys.Length);
+        Assert.All(keys, k => Assert.Matches("^[0-9a-f]{8}$", k));
+        Assert.Equal(keys, NvidiaAppCache.HintKeys(exe.ToLowerInvariant()));
     }
 
     [Fact]

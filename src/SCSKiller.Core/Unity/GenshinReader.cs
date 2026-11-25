@@ -63,12 +63,18 @@ internal sealed class GenshinReader
         if (!Directory.Exists(folder))
             return null;
         Span<byte> head = stackalloc byte[4];
-        // BBL patch manifests can precede mhy1 archives in the same directory.
+        // BBL patch manifests or temporarily locked files can precede readable archives in the same directory.
         foreach (var path in GameFiles.EnumerateFiles(folder, kind == StarRail ? "*.block" : "*.blk", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true }))
         {
-            using var file = File.OpenRead(path);
-            if (file.Read(head) == 4 && head.SequenceEqual(kind == StarRail ? "ENCR"u8 : "mhy1"u8))
-                return kind;
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (file.ReadAtLeast(head, 4, false) == 4 && head.SequenceEqual(kind == StarRail ? "ENCR"u8 : "mhy1"u8))
+                    return kind;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
         }
         return null;
     }
@@ -78,12 +84,19 @@ internal sealed class GenshinReader
 
     static IEnumerable<string> Paths(string data)
     {
-        string resources = Path.Combine(data, "Resources"), sdk = Path.Combine(data, "StreamingAssets", "MiHoYoSDKRes", "PC");
-        return GameFiles.EnumerateFiles(data, "*", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 8, IgnoreInaccessible = true, AttributesToSkip = 0 })
-            .Where(p => BlockPack(p) || Path.GetDirectoryName(p) == data || Path.GetDirectoryName(p) == resources
-                || (Path.GetDirectoryName(p)?.Equals(sdk, StringComparison.OrdinalIgnoreCase) == true
-                    && (Path.GetFileName(p).Equals("PC", StringComparison.OrdinalIgnoreCase)
-                        || Path.GetFileName(p).Equals("mihoyo_sdk_res", StringComparison.OrdinalIgnoreCase))))
+        string root = Path.TrimEndingDirectorySeparator(data);
+        string resources = Path.Combine(root, "Resources"), sdk = Path.Combine(root, "StreamingAssets", "MiHoYoSDKRes", "PC");
+        return GameFiles.EnumerateFiles(root, "*", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 8, IgnoreInaccessible = true, AttributesToSkip = 0 })
+            .Where(p =>
+            {
+                if (BlockPack(p)) return true;
+                var dir = Path.GetDirectoryName(p);
+                return dir != null && (dir.Equals(root, StringComparison.OrdinalIgnoreCase)
+                    || dir.Equals(resources, StringComparison.OrdinalIgnoreCase)
+                    || (dir.Equals(sdk, StringComparison.OrdinalIgnoreCase)
+                        && (Path.GetFileName(p).Equals("PC", StringComparison.OrdinalIgnoreCase)
+                            || Path.GetFileName(p).Equals("mihoyo_sdk_res", StringComparison.OrdinalIgnoreCase))));
+            })
             .Where(p => !Resource(p)).Order(GameFiles.PathOrder);
     }
     public static string Stamp(string data)
@@ -91,8 +104,15 @@ internal sealed class GenshinReader
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
         foreach (var path in Paths(data))
         {
-            var f = new FileInfo(path);
-            hash.AppendData(Encoding.UTF8.GetBytes($"{GameFiles.Rel(data, path)}|{f.Length}|{f.LastWriteTimeUtc.Ticks}\n"));
+            try
+            {
+                var f = new FileInfo(path);
+                if (!f.Exists) continue;
+                hash.AppendData(Encoding.UTF8.GetBytes($"{GameFiles.Rel(data, path)}|{f.Length}|{f.LastWriteTimeUtc.Ticks}\n"));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
         }
 
         return Convert.ToHexStringLower(hash.GetHashAndReset());
@@ -118,9 +138,9 @@ internal sealed class GenshinReader
             content.AppendData(Encoding.UTF8.GetBytes(ContentStamps.Of(GameFiles.Rel(data, path), path)));
             if (BlockPack(path))
             {
-                using var archive = Archive(path, engine);
                 try
                 {
+                    using var archive = Archive(path, engine);
                     ScanArchive(path, archive);
                 }
                 catch (NotSupportedException e)
@@ -128,30 +148,50 @@ internal sealed class GenshinReader
                     skipped++;
                     log?.Report($"{engine.Fork}: resource skipped: {e.Message}");
                 }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
+                    && e.Message != App.Codecs.NoOodleDll && e.Message != App.Codecs.NoNativeOodle)
+                {
+                    skipped++;
+                    log?.Report($"{engine.Fork}: resource unreadable: {Path.GetFileName(path)}: {e.Message}");
+                }
             }
             else
             {
-                using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                long length = RandomAccess.GetLength(file);
-                ReadAt read = (off, n) => ReadFile(file, length, off, n);
-                if (ReadSerialized(read, length) != null)
-                    Scan(read, length, path, null, null);
-                else if (engine.Fork == Fork && read(0, 4).AsSpan().SequenceEqual("Blb\x03"u8))
+                try
                 {
-                    using var archive = new GenshinArchive(path);
-                    ScanArchive(path, archive);
+                    using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    long length = RandomAccess.GetLength(file);
+                    ReadAt read = (off, n) => ReadFile(file, length, off, n);
+                    if (ReadSerialized(read, length) != null)
+                        Scan(read, length, path, null, null);
+                    else if (engine.Fork == Fork && read(0, 4).AsSpan().SequenceEqual("Blb\x03"u8))
+                    {
+                        using var archive = new GenshinArchive(path);
+                        ScanArchive(path, archive);
+                    }
+                    else if (engine.Fork == StarRail && Bundle.IsBundle(read(0, 8)))
+                    {
+                        using var archive = new HoyoArchive(path, false);
+                        ScanArchive(path, archive);
+                    }
+                    else
+                    {
+                        using var bundle = Bundle.Open(path);
+                        if (bundle != null)
+                            foreach (var node in bundle.Nodes.Where(n => !Resource(n.Path)))
+                                Scan(bundle.Reader(node), node.Size, path, null, node.Path);
+                    }
                 }
-                else if (engine.Fork == StarRail && Bundle.IsBundle(read(0, 8)))
+                catch (NotSupportedException e)
                 {
-                    using var archive = new HoyoArchive(path, false);
-                    ScanArchive(path, archive);
+                    skipped++;
+                    log?.Report($"{engine.Fork}: resource skipped: {e.Message}");
                 }
-                else
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
+                    && e.Message != App.Codecs.NoOodleDll && e.Message != App.Codecs.NoNativeOodle)
                 {
-                    using var bundle = Bundle.Open(path);
-                    if (bundle != null)
-                        foreach (var node in bundle.Nodes.Where(n => !Resource(n.Path)))
-                            Scan(bundle.Reader(node), node.Size, path, null, node.Path);
+                    skipped++;
+                    log?.Report($"{engine.Fork}: resource unreadable: {Path.GetFileName(path)}: {e.Message}");
                 }
             }
 

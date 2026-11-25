@@ -5,6 +5,9 @@ All notable changes to the SCSKiller app and command line. Versions follow [Sema
 ## [Unreleased]
 
 - Merged upstream v1.4.9 while retaining the HoYo readers and standalone package data isolation.
+- Hardened HoYo detection, indexing and BLB3 caching: shared-read probing with locked-file skip during detection,
+  32 MiB BLB3 block-cache bound, case-insensitive path matching and per-file skip on unreadable or non-BLB3 packs
+  (while keeping missing-Oodle errors fatal).
 - Include eligible DirectX 11 shaders from an existing recording in the HoYo warmup plan alongside the install's shaders.
 - Fixed direct EXE startup from the standalone HoYo ZIP. The GUI and CLI default to the package's isolated data folder.
 - Read Zenless platform 25 SM6 bytecode and raw ray-tracing shader libraries. Include the verified extensionless PC SDK

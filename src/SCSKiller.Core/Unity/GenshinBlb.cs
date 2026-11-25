@@ -16,6 +16,7 @@ internal sealed class GenshinBlb(string path) : IDisposable
     readonly FileStream file = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
     readonly Dictionary<(long, int), byte[]> cache = new();
     readonly Queue<(long, int)> order = new();
+    long cachedBytes;
     public long BlocksDecoded { get; private set; }
 
     public IEnumerable<Header> Headers(CancellationToken ct)
@@ -33,7 +34,8 @@ internal sealed class GenshinBlb(string path) : IDisposable
     {
         if (offset < 0 || offset > file.Length - 28) throw new InvalidDataException("BLB3 prefix outside file");
         var prefix = At(offset, 28);
-        if (!prefix.AsSpan().StartsWith("Blb\x03"u8)) throw new InvalidDataException($"Not BLB3 at {offset}");
+        if (!prefix.AsSpan().StartsWith("Blb\x03"u8))
+            throw new NotSupportedException($"Unsupported resource signature in {Path.GetFileName(path)} at {offset}: {Convert.ToHexString(prefix.AsSpan(0, 4))}");
         int size = BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(4));
         if (size is < 56 or > 16 << 20 || size > file.Length - offset - 28) throw new InvalidDataException("BLB3 header size outside file");
         var seed = prefix[12..28]; var bytes = At(offset + 28, size);
@@ -117,7 +119,13 @@ internal sealed class GenshinBlb(string path) : IDisposable
         }
         BlocksDecoded++;
         cache.Add(key, bytes); order.Enqueue(key);
-        if (order.Count > 16) cache.Remove(order.Dequeue());
+        cachedBytes += bytes.Length;
+        while (order.Count > 1 && (order.Count > 16 || cachedBytes > 32 << 20))
+        {
+            var old = order.Dequeue();
+            cachedBytes -= cache[old].Length;
+            cache.Remove(old);
+        }
         return bytes;
     }
 

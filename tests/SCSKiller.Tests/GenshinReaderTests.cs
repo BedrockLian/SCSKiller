@@ -140,6 +140,26 @@ public sealed class GenshinReaderTests
         Assert.Contains("2 files", lines.Last());
     }
 
+    [Fact]
+    public void Skips_unsupported_non_BLB3_block_file_and_logs_it()
+    {
+        using var f = new Install();
+        string badBlock = Path.Combine(f.Data, "StreamingAssets", "AssetBundles", "blocks", "unknown.blk");
+        File.WriteAllBytes(badBlock, new byte[64]);
+        var lines = new List<string>();
+        var index = new UnityReader().Index(f.Game, f.Engine, new InlineProgress<string>(lines.Add), default);
+        Assert.Equal(2, index.Shaders.Count);
+        Assert.Contains(lines, l => l.Contains("resource skipped") && l.Contains("unknown.blk"));
+        Assert.Contains("1 skipped resources", lines.Last());
+    }
+
+    [Fact]
+    public void Stamp_matches_with_trailing_separator_on_data_path()
+    {
+        using var f = new Install();
+        Assert.Equal(GenshinReader.Stamp(f.Data), GenshinReader.Stamp(f.Data + Path.DirectorySeparatorChar));
+    }
+
     internal static byte[] Shader(bool dxil)
     {
         byte[] program = new byte[dxil ? 24 : 8];
