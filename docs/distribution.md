@@ -3,7 +3,7 @@
 这是 [BedrockLian/SCSKiller](https://github.com/BedrockLian/SCSKiller) 的 Windows x64 社区发行包。
 原神 BLB3、崩铁 ENCR、绝区零 mhy1 的读取、编译输入准备及本机 NVIDIA DX11 原生预热已验证；
 三款游戏实际缓存命中和帧时间收益尚未验证，其他供应商/驱动没有本次适配的 GPU 验证结果。
-绝区零 BBL 不支持，会记录并跳过。完整支持说明见
+绝区零静默热更 `BBL\0` 容器已证实不含着色器并自动跳过。完整支持说明见
 [读取器文档](https://github.com/BedrockLian/SCSKiller/blob/main/docs/hoyo-readers.md)。
 
 ## 启动
